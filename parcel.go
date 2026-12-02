@@ -14,9 +14,17 @@ func NewParcelStore(db *sql.DB) ParcelStore {
 
 func (s ParcelStore) Add(p Parcel) (int, error) {
 	// реализуйте добавление строки в таблицу parcel, используйте данные из переменной p
-
+	query := `INSERT INTO parcel (client, status, address, created_at) VALUES (?, ?, ?, ?)`
+	NewStr, err := s.db.Exec(query, p.Client, p.Status, p.Address, p.CreatedAt)
+	if err != nil {
+		return 0, err
+	}
 	// верните идентификатор последней добавленной записи
-	return 0, nil
+	LastId, err := NewStr.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return int(LastId), nil
 }
 
 func (s ParcelStore) Get(number int) (Parcel, error) {
