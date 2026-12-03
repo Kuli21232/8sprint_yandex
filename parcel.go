@@ -97,6 +97,11 @@ func (s ParcelStore) SetAddress(number int, address string) error {
 func (s ParcelStore) Delete(number int) error {
 	// реализуйте удаление строки из таблицы parcel
 	// удалять строку можно только если значение статуса registered
+	query := "DELETE FROM parcel WHERE number = ? AND status = ?"
+	_, err := s.db.Exec(query, number, ParcelStatusRegistered)
+	if err != nil {
+		return err
+	}
 
 	return nil
 }
