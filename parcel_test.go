@@ -2,21 +2,43 @@ package main
 
 import (
 	"database/sql"
-	"math/rand"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	// randSource источник псевдо случайных чисел.
-	// Для повышения уникальности в качестве seed
-	// используется текущее время в unix формате (в виде числа)
-	randSource = rand.NewSource(time.Now().UnixNano())
-	// randRange использует randSource для генерации случайных чисел
-	randRange = rand.New(randSource)
-)
+func newTestParcelStore(t *testing.T) ParcelStore {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "tracker.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, db.Close())
+	})
+
+	_, err = db.Exec(`CREATE TABLE parcel (
+		number INTEGER PRIMARY KEY AUTOINCREMENT,
+		client INTEGER NOT NULL,
+		status VARCHAR(128) NOT NULL,
+		address VARCHAR(512) NOT NULL,
+		created_at TEXT NOT NULL
+	)`)
+	require.NoError(t, err)
+
+	return NewParcelStore(db)
+}
+
+func addTestParcel(t *testing.T, store ParcelStore, parcel Parcel) Parcel {
+	t.Helper()
+
+	id, err := store.Add(parcel)
+	require.NoError(t, err)
+	require.Positive(t, id)
+	parcel.Number = id
+	return parcel
+}
 
 // getTestParcel возвращает тестовую посылку
 func getTestParcel() Parcel {
@@ -30,92 +52,133 @@ func getTestParcel() Parcel {
 
 // TestAddGetDelete проверяет добавление, получение и удаление посылки
 func TestAddGetDelete(t *testing.T) {
-	// prepare
-	db, err := // настройте подключение к БД
-	store := NewParcelStore(db)
-	parcel := getTestParcel()
+	store := newTestParcelStore(t)
+	parcel := addTestParcel(t, store, getTestParcel())
 
-	// add
-	// добавьте новую посылку в БД, убедитесь в отсутствии ошибки и наличии идентификатора
+	storedParcel, err := store.Get(parcel.Number)
+	require.NoError(t, err)
+	require.Equal(t, parcel, storedParcel)
 
-	// get
-	// получите только что добавленную посылку, убедитесь в отсутствии ошибки
-	// проверьте, что значения всех полей в полученном объекте совпадают со значениями полей в переменной parcel
+	require.NoError(t, store.Delete(parcel.Number))
 
-	// delete
-	// удалите добавленную посылку, убедитесь в отсутствии ошибки
-	// проверьте, что посылку больше нельзя получить из БД
+	_, err = store.Get(parcel.Number)
+	require.ErrorIs(t, err, sql.ErrNoRows)
 }
 
 // TestSetAddress проверяет обновление адреса
 func TestSetAddress(t *testing.T) {
-	// prepare
-	db, err := // настройте подключение к БД
+	for _, status := range []string{ParcelStatusRegistered, ParcelStatusSent, ParcelStatusDelivered} {
+		t.Run(status, func(t *testing.T) {
+			store := newTestParcelStore(t)
+			parcel := getTestParcel()
+			parcel.Status = status
+			parcel = addTestParcel(t, store, parcel)
+			otherParcel := addTestParcel(t, store, getTestParcel())
 
-	// add
-	// добавьте новую посылку в БД, убедитесь в отсутствии ошибки и наличии идентификатора
+			newAddress := "Москва, ул. О'Коннора, д. 5"
+			require.NoError(t, store.SetAddress(parcel.Number, newAddress))
 
-	// set address
-	// обновите адрес, убедитесь в отсутствии ошибки
-	newAddress := "new test address"
+			if status == ParcelStatusRegistered {
+				parcel.Address = newAddress
+			}
+			storedParcel, err := store.Get(parcel.Number)
+			require.NoError(t, err)
+			require.Equal(t, parcel, storedParcel)
 
-	// check
-	// получите добавленную посылку и убедитесь, что адрес обновился
+			storedOtherParcel, err := store.Get(otherParcel.Number)
+			require.NoError(t, err)
+			require.Equal(t, otherParcel, storedOtherParcel)
+		})
+	}
 }
 
 // TestSetStatus проверяет обновление статуса
 func TestSetStatus(t *testing.T) {
-	// prepare
-	db, err := // настройте подключение к БД
+	store := newTestParcelStore(t)
+	parcel := addTestParcel(t, store, getTestParcel())
+	otherParcel := addTestParcel(t, store, getTestParcel())
 
-	// add
-	// добавьте новую посылку в БД, убедитесь в отсутствии ошибки и наличии идентификатора
+	for _, status := range []string{ParcelStatusSent, ParcelStatusDelivered} {
+		t.Run(status, func(t *testing.T) {
+			require.NoError(t, store.SetStatus(parcel.Number, status))
+			parcel.Status = status
 
-	// set status
-	// обновите статус, убедитесь в отсутствии ошибки
+			storedParcel, err := store.Get(parcel.Number)
+			require.NoError(t, err)
+			require.Equal(t, parcel, storedParcel)
 
-	// check
-	// получите добавленную посылку и убедитесь, что статус обновился
+			storedOtherParcel, err := store.Get(otherParcel.Number)
+			require.NoError(t, err)
+			require.Equal(t, otherParcel, storedOtherParcel)
+		})
+	}
 }
 
 // TestGetByClient проверяет получение посылок по идентификатору клиента
 func TestGetByClient(t *testing.T) {
-	// prepare
-	db, err := // настройте подключение к БД
-
+	store := newTestParcelStore(t)
 	parcels := []Parcel{
 		getTestParcel(),
 		getTestParcel(),
 		getTestParcel(),
 	}
-	parcelMap := map[int]Parcel{}
+	parcels[1].Status = ParcelStatusSent
+	parcels[1].Address = "second test address"
+	parcels[2].Status = ParcelStatusDelivered
+	parcels[2].Address = "third test address"
 
-	// задаём всем посылкам один и тот же идентификатор клиента
-	client := randRange.Intn(10_000_000)
-	parcels[0].Client = client
-	parcels[1].Client = client
-	parcels[2].Client = client
-
-	// add
-	for i := 0; i < len(parcels); i++ {
-		id, err := // добавьте новую посылку в БД, убедитесь в отсутствии ошибки и наличии идентификатора
-
-		// обновляем идентификатор добавленной у посылки
-		parcels[i].Number = id
-
-		// сохраняем добавленную посылку в структуру map, чтобы её можно было легко достать по идентификатору посылки
-		parcelMap[id] = parcels[i]
+	client := 12345
+	for i := range parcels {
+		parcels[i].Client = client
+		parcels[i] = addTestParcel(t, store, parcels[i])
 	}
 
-	// get by client
-	storedParcels, err := // получите список посылок по идентификатору клиента, сохранённого в переменной client
-	// убедитесь в отсутствии ошибки
-	// убедитесь, что количество полученных посылок совпадает с количеством добавленных
+	addTestParcel(t, store, getTestParcel())
 
-	// check
-	for _, parcel := range storedParcels {
-		// в parcelMap лежат добавленные посылки, ключ - идентификатор посылки, значение - сама посылка
-		// убедитесь, что все посылки из storedParcels есть в parcelMap
-		// убедитесь, что значения полей полученных посылок заполнены верно
+	storedParcels, err := store.GetByClient(client)
+	require.NoError(t, err)
+	require.Len(t, storedParcels, len(parcels))
+	require.ElementsMatch(t, parcels, storedParcels)
+}
+
+func TestGetNotFound(t *testing.T) {
+	store := newTestParcelStore(t)
+
+	_, err := store.Get(1)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+func TestGetByClientNotFound(t *testing.T) {
+	store := newTestParcelStore(t)
+	addTestParcel(t, store, getTestParcel())
+
+	parcels, err := store.GetByClient(12345)
+	require.NoError(t, err)
+	require.Empty(t, parcels)
+}
+
+func TestDelete(t *testing.T) {
+	for _, status := range []string{ParcelStatusRegistered, ParcelStatusSent, ParcelStatusDelivered} {
+		t.Run(status, func(t *testing.T) {
+			store := newTestParcelStore(t)
+			parcel := getTestParcel()
+			parcel.Status = status
+			parcel = addTestParcel(t, store, parcel)
+			otherParcel := addTestParcel(t, store, getTestParcel())
+
+			require.NoError(t, store.Delete(parcel.Number))
+
+			storedParcel, err := store.Get(parcel.Number)
+			if status == ParcelStatusRegistered {
+				require.ErrorIs(t, err, sql.ErrNoRows)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, parcel, storedParcel)
+			}
+
+			storedOtherParcel, err := store.Get(otherParcel.Number)
+			require.NoError(t, err)
+			require.Equal(t, otherParcel, storedOtherParcel)
+		})
 	}
 }
